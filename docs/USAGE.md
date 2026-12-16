@@ -36,9 +36,17 @@ The source mark is from [Streamline](https://streamlinehq.com).
   palette are the defaults, independently of macOS appearance.
 - Writing uses a left-aligned column capped at approximately 72 characters in the
   current font, shrinking to fit smaller windows with 24 points of side padding.
-  Built-in settings wrap at word boundaries. Wrapping changes only presentation,
-  never the saved text. Configure `writing-width`, `wrap`, and `word-wrap` in
-  `config.skriv`; disabling wrapping restores horizontal scrolling.
+  Built-in settings wrap at word boundaries. When a selection continues onto
+  another row, the highlight stops at the text for a soft wrap and extends to
+  the column edge for a selected newline. Wrapping never changes saved text.
+- **View → Wrap Lines** (`⌥⌘L`) switches between wrapping and horizontal scrolling
+  in the current tab. Turning wrapping back on restores the configured writing
+  width and word wrapping preference. New tabs and successful configuration
+  reloads use `writing-width`, `wrap`, and `word-wrap` from `config.skriv`.
+- **Help → Keyboard Shortcuts** (`⌘/` or `:help` followed by Return in Normal mode)
+  opens a read-only reference for macOS shortcuts, Vim commands, and your
+  current Normal mode mappings. Keep it beside the editor, use `⌘F` to search,
+  or copy selected text. Press `Esc` or `⌘W` to close the reference.
 - Documents use native macOS tabs. The tab bar appears when a window has multiple
   documents and hides again when only one remains.
   `⌘T`, `⌘N`, and the tab bar's **+** create and focus an untitled tab immediately
@@ -166,13 +174,14 @@ positioning (Vim `startofline` behavior); vertical motions count graphemes, not
 terminal display cells. `gj`/`gk` move by wrapped display line and keep the
 horizontal position; as operator motions (`dgj`) they are characterwise. Native input methods get first refusal while composing.
 
-### Save and close commands
+### Command prompt
 
 In Normal mode, `:` opens a borderless command line at the bottom of the window.
-Return runs the command; Escape returns to the editor. Commands apply to the current document:
+Return runs the command. Escape returns to the editor. Save and close commands apply to the current document.
 
 | Command | Behavior |
 | --- | --- |
+| `:help` | Open the keyboard shortcut reference. |
 | `:w`, `:write` | Save using the native save flow; an untitled document opens the Save panel. |
 | `:q`, `:quit` | Close if there are no unsaved changes; otherwise show a message and keep the document open. |
 | `:q!`, `:quit!` | Discard unsaved changes and close. An existing file is left unchanged. |

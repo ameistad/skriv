@@ -117,9 +117,11 @@ struct DocumentTabTests {
         let app = NSApplication.shared
         let oldMenu = app.mainMenu
         let oldWindowsMenu = app.windowsMenu
+        let oldHelpMenu = app.helpMenu
         defer {
             app.mainMenu = oldMenu
             app.windowsMenu = oldWindowsMenu
+            app.helpMenu = oldHelpMenu
         }
         let delegate = AppDelegate()
         let menu = delegate.makeMenu()

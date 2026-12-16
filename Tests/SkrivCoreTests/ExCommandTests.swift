@@ -8,6 +8,8 @@ struct ExCommandTests {
     init() { _ = TestApplication.documents }
 
     @Test func parsesOnlySupportedWholeCommands() {
+        #expect(ExCommand("help") == .help)
+        #expect(ExCommand("help topic") == nil)
         for input in ["w", "write", "  w \n"] { #expect(ExCommand(input) == .write) }
         for input in ["q", "quit"] { #expect(ExCommand(input) == .quit(force: false)) }
         for input in ["q!", "quit!"] { #expect(ExCommand(input) == .quit(force: true)) }

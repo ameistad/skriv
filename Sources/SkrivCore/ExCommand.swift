@@ -1,8 +1,9 @@
 import Foundation
 
-/// Only whole-document lifecycle commands are supported. Never interpret a
+/// Only complete commands are supported. Never interpret a
 /// filename, range, shell command, or command chain as a partial match.
 enum ExCommand: Equatable {
+    case help
     case write
     case quit(force: Bool)
     case writeQuit
@@ -10,6 +11,7 @@ enum ExCommand: Equatable {
 
     init?(_ input: String) {
         switch input.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "help": self = .help
         case "w", "write": self = .write
         case "q", "quit": self = .quit(force: false)
         case "q!", "quit!": self = .quit(force: true)

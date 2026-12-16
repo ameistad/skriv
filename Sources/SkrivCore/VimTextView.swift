@@ -3,7 +3,7 @@ import AppKit
 /// Keeps AppKit in charge of text storage, marked text, clipboard and undo.
 /// The command engine only describes edits against the current native buffer.
 @MainActor
-final class VimTextView: NSTextView {
+final class VimTextView: NSTextView, NSLayoutManagerDelegate {
     private(set) var engine = VimEngine()
     var onModeChange: ((String) -> Void)?
     var onSearchRequest: ((Bool, Int) -> Void)?
@@ -91,8 +91,28 @@ final class VimTextView: NSTextView {
         let availableWidth = max(0, bounds.width - 2 * inset.width)
         let width = wrapsToWritingColumn ? min(columnWidth, availableWidth) : CGFloat.greatestFiniteMagnitude
         if container.containerSize.width != width {
+            displayColumn = nil
             container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
         }
+    }
+
+    // AppKit extends a selection to the fragment edge when it continues on
+    // another row. Keep that cue for actual newlines only. The typesetter
+    // already chose the break and included padding in the used rect.
+    nonisolated func layoutManager(_ layoutManager: NSLayoutManager,
+                       shouldSetLineFragmentRect fragment: UnsafeMutablePointer<NSRect>,
+                       lineFragmentUsedRect used: UnsafeMutablePointer<NSRect>,
+                       baselineOffset: UnsafeMutablePointer<CGFloat>,
+                       in textContainer: NSTextContainer, forGlyphRange glyphs: NSRange) -> Bool {
+        guard textContainer.containerSize.width != .greatestFiniteMagnitude, used.pointee.maxX < fragment.pointee.maxX,
+              let storage = layoutManager.textStorage else { return false }
+        let characters = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        let end = NSMaxRange(characters)
+        guard characters.length > 0, end < storage.length else { return false }
+        if let scalar = Unicode.Scalar(storage.mutableString.character(at: end - 1)),
+           CharacterSet.newlines.contains(scalar) { return false }
+        fragment.pointee.size.width = used.pointee.maxX - fragment.pointee.minX
+        return true
     }
 
     override func keyDown(with event: NSEvent) {

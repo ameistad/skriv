@@ -64,6 +64,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTe
         layout.addTextContainer(container)
         document.textStorage.addLayoutManager(layout)
         textView = VimTextView(frame: scrollView.contentView.bounds, textContainer: container)
+        layout.delegate = textView
         LaunchMetrics.shared.markPhase("textView")
         textView.isRichText = false
         textView.importsGraphics = false
@@ -256,6 +257,10 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(toggleWrapLines(_:)) {
+            menuItem.state = textView.wrapsToWritingColumn ? .on : .off
+            return window?.attachedSheet == nil
+        }
         if menuItem.action == #selector(selectNumberedTab(_:)) {
             return (1...9).contains(menuItem.tag)
                 && menuItem.tag <= (window?.tabGroup?.windows.count ?? 0)
@@ -383,6 +388,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTe
             return
         }
         switch command {
+        case .help:
+            NSApp.sendAction(#selector(AppDelegate.showKeyboardShortcuts(_:)), to: NSApp.delegate, from: self)
         case .quit(let force):
             guard force || !document.isDocumentEdited else {
                 showCommandResult("Unsaved changes; use :w to save or :q! to discard")
@@ -462,6 +469,26 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTe
         markdownHighlighter?.configure(enabled: markdownHighlightingEnabled, fileURL: url)
     }
 
+    @objc func toggleWrapLines(_ sender: Any?) {
+        applyWrapping(!textView.wrapsToWritingColumn)
+        textView.scrollRangeToVisible(NSRange(location: textView.activeLineOffset, length: 0))
+    }
+
+    private func applyWrapping(_ enabled: Bool) {
+        scrollView.hasHorizontalScroller = !enabled
+        textView.isHorizontallyResizable = !enabled
+        textView.autoresizingMask = enabled ? [.width] : []
+        textView.wrapsToWritingColumn = enabled
+        if enabled {
+            // The clip view can extend underneath the line number ruler.
+            let insets = scrollView.contentView.contentInsets
+            let width = max(0, scrollView.contentSize.width - insets.left - insets.right)
+            textView.setFrameSize(NSSize(width: width, height: textView.frame.height))
+        }
+        textView.needsDisplay = true
+        numberRuler?.needsDisplay = true
+    }
+
     func applySettings(_ configuration: EditorSettings?) {
         let settings = configuration ?? EditorSettings()
         markdownHighlightingEnabled = settings.markdownHighlighting
@@ -493,11 +520,6 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTe
         // Presentation-only attributes must not create document edits or undo entries.
         textView.textStorage?.addAttribute(.paragraphStyle, value: style,
             range: NSRange(location: 0, length: (textView.string as NSString).length))
-        scrollView.hasHorizontalScroller = !settings.wrap
-        textView.isHorizontallyResizable = !settings.wrap
-        textView.autoresizingMask = settings.wrap ? [.width] : []
-        textView.wrapsToWritingColumn = settings.wrap
-        if settings.wrap { textView.setFrameSize(NSSize(width: scrollView.contentSize.width, height: textView.frame.height)) }
         let showNumbers = settings.number || settings.relativeNumber
         if showNumbers, numberRuler == nil {
             numberRuler = LineNumberRuler(scrollView: scrollView, editor: textView)
@@ -509,8 +531,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTe
         numberRuler?.editorBackground = settings.lineNumberBackground.map(EditorTheme.color) ?? background
         scrollView.hasVerticalRuler = showNumbers
         scrollView.rulersVisible = showNumbers
-        textView.updateWritingLayout()
-        textView.needsDisplay = true
+        applyWrapping(settings.wrap)
         updatePromptAppearance()
         updateMarkdownHighlighting()
     }

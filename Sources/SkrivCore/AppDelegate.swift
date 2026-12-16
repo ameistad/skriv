@@ -6,6 +6,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private let documents = SkrivDocumentController()
     private let configuration = ConfigurationController()
     private var startupConfigurationError: Error?
+    private(set) var shortcuts: ShortcutsWindowController?
 
     public func applicationWillFinishLaunching(_ notification: Notification) {
         LaunchMetrics.shared.markStartupCheckpoint("launchDispatch")
@@ -61,6 +62,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private func loadConfiguration() throws {
         try configuration.reload()
         documents.applySettings(configuration.current.editor)
+        shortcuts?.updateMappings(configuration.current.editor.normalKeyMappings)
+    }
+
+    @objc func showKeyboardShortcuts(_ sender: Any?) {
+        if shortcuts == nil {
+            shortcuts = ShortcutsWindowController(mappings: configuration.current.editor.normalKeyMappings)
+        }
+        shortcuts?.showWindow(sender)
     }
 
     @objc private func openConfiguration(_ sender: Any?) {
@@ -150,6 +159,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             item.keyEquivalentModifierMask = shift ? [.command, .shift] : [.command]
         }
 
+        let view = submenu("View", in: menu)
+        let wrap = view.addItem(withTitle: "Wrap Lines", action: #selector(DocumentWindowController.toggleWrapLines(_:)),
+                               keyEquivalent: "l")
+        wrap.keyEquivalentModifierMask = [.command, .option]
+
         let window = submenu("Window", in: menu)
         window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         window.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
@@ -170,6 +184,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         window.addItem(withTitle: "Merge All Windows", action: #selector(NSWindow.mergeAllWindows(_:)), keyEquivalent: "")
         window.delegate = self
         NSApp.windowsMenu = window
+        let help = submenu("Help", in: menu)
+        let shortcuts = help.addItem(withTitle: "Keyboard Shortcuts", action: #selector(showKeyboardShortcuts(_:)),
+                                     keyEquivalent: "/")
+        // Keep the literal slash even on layouts where typing it requires Shift.
+        shortcuts.allowsAutomaticKeyEquivalentLocalization = false
+        shortcuts.target = self
+        NSApp.helpMenu = help
         return menu
     }
 

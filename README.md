@@ -43,6 +43,8 @@ for installation in another directory and supported options.
 `Ctrl-Tab` / `Ctrl-Shift-Tab` switch tabs in visible order. `⌘1`–`⌘9` select the corresponding
 tab, with shortcut hints beside the tab titles. `⌘S` saves and `⌘F` finds text.
 Documents start in Normal mode; `i` starts typing and `Esc` returns to Normal mode.
+Press `⌥⌘L` to toggle line wrapping in the current tab.
+Open **Help → Keyboard Shortcuts** with `⌘/` or `:help` and press `⌘F` to search the reference.
 When line numbers are enabled, the active line number is bold.
 In Normal mode, `:w` saves, `:q` closes, and `:wq` saves and closes (press Return to run).
 `:q` protects unsaved changes; `:q!` discards them. `:x` saves only if changed, then closes.
