@@ -28,6 +28,35 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var launchMeasurement: LaunchMetrics.Opening?
     var isOpeningComplete: Bool { launchMeasurement?.isFinished ?? true }
 
+    @MainActor
+    private struct TextPresentation {
+        let font: NSFont
+        let foreground: NSColor
+        let style: NSParagraphStyle
+
+        init(_ settings: EditorSettings) {
+            font = EditorFont.resolve(settings.fontFamily, size: settings.fontSize)
+                ?? .monospacedSystemFont(ofSize: settings.fontSize, weight: .regular)
+            foreground = settings.foreground.map(EditorTheme.color) ?? EditorTheme.foreground
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = settings.wordWrap ? .byWordWrapping : .byCharWrapping
+            paragraph.tabStops = []
+            let advance = (" " as NSString).size(withAttributes: [.font: font]).width
+            paragraph.defaultTabInterval = CGFloat(settings.tabWidth) * advance
+            style = paragraph
+        }
+
+        var attributes: [NSAttributedString.Key: Any] {
+            [.font: font, .foregroundColor: foreground, .paragraphStyle: style]
+        }
+
+        func apply(to storage: NSTextStorage) {
+            guard storage.length > 0 else { return }
+            // One attribute-only edit preserves characters and unrelated attributes.
+            storage.addAttributes(attributes, range: NSRange(location: 0, length: storage.length))
+        }
+    }
+
     init(document: SkrivDocument, settings: EditorSettings?,
          savedFrameName: NSWindow.FrameAutosaveName = "SkrivDocument") {
         self.savedFrameName = savedFrameName
@@ -58,7 +87,13 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTe
         scrollView.borderType = .noBorder
         scrollView.backgroundColor = EditorTheme.background
 
-        let layout = NSLayoutManager()
+        // Style existing characters before attaching TextKit. The view and its
+        // observers must see the document's real storage from the start.
+        let configuration = settings ?? EditorSettings()
+        let presentation = TextPresentation(configuration)
+        presentation.apply(to: document.textStorage)
+        let layout = EditorLayoutManager()
+        layout.allowsNonContiguousLayout = true
         let container = NSTextContainer(containerSize: NSSize(width: scrollView.contentSize.width, height: .greatestFiniteMagnitude))
         container.widthTracksTextView = false
         layout.addTextContainer(container)
@@ -77,14 +112,6 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTe
         textView.isAutomaticSpellingCorrectionEnabled = false
         textView.isContinuousSpellCheckingEnabled = false
         textView.isAutomaticLinkDetectionEnabled = false
-        textView.font = .monospacedSystemFont(ofSize: 16, weight: .regular)
-        textView.textColor = EditorTheme.foreground
-        textView.backgroundColor = EditorTheme.background
-        textView.insertionPointColor = EditorTheme.cursor
-        textView.selectedTextAttributes = [
-            .backgroundColor: EditorTheme.selectionBackground,
-            .foregroundColor: EditorTheme.foreground,
-        ]
         textView.textContainerInset = NSSize(width: 24, height: 24)
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
@@ -94,6 +121,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTe
         textView.setAccessibilityLabel("Document")
         LaunchMetrics.shared.markPhase("editorConfiguration")
 
+        // Installing the content view can already lay out a whole paragraph.
+        // Use the final column here, then fit it to any ruler insets below.
+        textView.setWritingLayout(width: configuration.writingWidth, wraps: configuration.wrap)
         scrollView.documentView = textView
         let content = NSView(frame: window.contentView!.bounds)
         scrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -138,7 +168,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTe
             guard let self else { return }
             self.modeLabel.stringValue = self.textView.engine.mode.label + (message.isEmpty ? "" : " — " + message)
         }
-        applySettings(settings)
+        configureEditor(configuration, presentation: presentation)
         LaunchMetrics.shared.markPhase("settings")
     }
 
@@ -470,56 +500,43 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     @objc func toggleWrapLines(_ sender: Any?) {
-        applyWrapping(!textView.wrapsToWritingColumn)
+        applyWrapping(!textView.wrapsToWritingColumn, writingWidth: textView.writingWidth)
         textView.scrollRangeToVisible(NSRange(location: textView.activeLineOffset, length: 0))
     }
 
-    private func applyWrapping(_ enabled: Bool) {
+    private func applyWrapping(_ enabled: Bool, writingWidth: Int) {
         scrollView.hasHorizontalScroller = !enabled
         textView.isHorizontallyResizable = !enabled
         textView.autoresizingMask = enabled ? [.width] : []
-        textView.wrapsToWritingColumn = enabled
-        if enabled {
-            // The clip view can extend underneath the line number ruler.
-            let insets = scrollView.contentView.contentInsets
-            let width = max(0, scrollView.contentSize.width - insets.left - insets.right)
-            textView.setFrameSize(NSSize(width: width, height: textView.frame.height))
-        }
+        textView.setWritingLayout(width: writingWidth, wraps: enabled)
         textView.needsDisplay = true
         numberRuler?.needsDisplay = true
     }
 
     func applySettings(_ configuration: EditorSettings?) {
         let settings = configuration ?? EditorSettings()
+        let presentation = TextPresentation(settings)
+        if let storage = textView.textStorage { presentation.apply(to: storage) }
+        configureEditor(settings, presentation: presentation)
+    }
+
+    private func configureEditor(_ settings: EditorSettings, presentation: TextPresentation) {
         markdownHighlightingEnabled = settings.markdownHighlighting
         let background = settings.background.map(EditorTheme.color) ?? EditorTheme.background
-        let foreground = settings.foreground.map(EditorTheme.color) ?? EditorTheme.foreground
         window?.backgroundColor = background
         scrollView.backgroundColor = background
         textView.backgroundColor = background
-        textView.textColor = foreground
         textView.insertionPointColor = settings.cursorColor.map(EditorTheme.color) ?? EditorTheme.cursor
         textView.selectedTextAttributes = [
             .backgroundColor: settings.selectionBackground.map(EditorTheme.color) ?? EditorTheme.selectionBackground,
-            .foregroundColor: settings.selectionForeground.map(EditorTheme.color) ?? foreground,
+            .foregroundColor: settings.selectionForeground.map(EditorTheme.color) ?? presentation.foreground,
         ]
-        textView.font = EditorFont.resolve(settings.fontFamily, size: settings.fontSize)
-            ?? .monospacedSystemFont(ofSize: settings.fontSize, weight: .regular)
-        textView.writingWidth = settings.writingWidth
+        textView.defaultParagraphStyle = presentation.style
+        textView.typingAttributes.merge(presentation.attributes) { _, new in new }
         textView.normalKeyMappings = settings.normalKeyMappings
         textView.expandTab = settings.expandTabs
         textView.tabWidth = settings.tabWidth
         textView.shiftWidth = settings.indentWidth == 0 ? settings.tabWidth : settings.indentWidth
-        let style = NSMutableParagraphStyle()
-        style.lineBreakMode = settings.wordWrap ? .byWordWrapping : .byCharWrapping
-        let advance = (" " as NSString).size(withAttributes: [.font: textView.font!]).width
-        style.tabStops = []
-        style.defaultTabInterval = CGFloat(settings.tabWidth) * advance
-        textView.defaultParagraphStyle = style
-        textView.typingAttributes[.paragraphStyle] = style
-        // Presentation-only attributes must not create document edits or undo entries.
-        textView.textStorage?.addAttribute(.paragraphStyle, value: style,
-            range: NSRange(location: 0, length: (textView.string as NSString).length))
         let showNumbers = settings.number || settings.relativeNumber
         if showNumbers, numberRuler == nil {
             numberRuler = LineNumberRuler(scrollView: scrollView, editor: textView)
@@ -531,7 +548,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTe
         numberRuler?.editorBackground = settings.lineNumberBackground.map(EditorTheme.color) ?? background
         scrollView.hasVerticalRuler = showNumbers
         scrollView.rulersVisible = showNumbers
-        applyWrapping(settings.wrap)
+        applyWrapping(settings.wrap, writingWidth: settings.writingWidth)
         updatePromptAppearance()
         updateMarkdownHighlighting()
     }

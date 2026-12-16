@@ -95,6 +95,44 @@ struct LineNumberRulerTests {
         #expect(try isBold(ruler.label(forLine: 0)))
     }
 
+    @Test func distantJumpDrawsTrailingLineAndNavigatesWrappedRows() throws {
+        let prefix = String(repeating: "short\n", count: 10_000)
+        let (document, controller, ruler) = try editor(prefix + String(repeating: "word ", count: 100) + "\n")
+        defer { document.close() }
+        let view = controller.textView
+        let layout = try #require(view.layoutManager)
+        let container = try #require(view.textContainer)
+        let window = try #require(controller.window)
+        window.contentView?.layoutSubtreeIfNeeded()
+        // Jump before querying any fragments. Laying out the full container
+        // first would hide errors in the on-demand layout path.
+        view.handleVimKey("G")
+        window.displayIfNeeded()
+        let end = document.textStorage.length
+        #expect(view.selectedRange().location == end)
+        #expect(layout.extraLineFragmentTextContainer === container)
+        let visible = view.visibleRect.offsetBy(dx: -view.textContainerOrigin.x, dy: -view.textContainerOrigin.y)
+        #expect(visible.intersects(layout.extraLineFragmentRect))
+        #expect(ruler.label(forLine: 10_001).string == "10002")
+        #expect(try isBold(ruler.label(forLine: 10_001)))
+
+        for key in ["g", "k"] { view.handleVimKey(key) }
+        let lastRow = view.selectedRange().location
+        #expect(lastRow > prefix.utf16.count && lastRow < end)
+        for key in ["g", "k"] { view.handleVimKey(key) }
+        let glyph = layout.glyphIndexForCharacter(at: view.selectedRange().location)
+        let rect = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        let used = layout.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
+        #expect(abs(rect.maxX - used.maxX) < 1)
+        for key in ["g", "j"] { view.handleVimKey(key) }
+        #expect(view.selectedRange().location == lastRow)
+        for key in ["g", "j"] { view.handleVimKey(key) }
+        #expect(view.selectedRange().location == end)
+        for key in ["g", "g"] { view.handleVimKey(key) }
+        #expect(view.selectedRange().location == 0)
+        #expect(!document.isDocumentEdited)
+    }
+
     @Test func wrappedLinesAndConfigurationRefreshPreserveEmphasisAndText() throws {
         let text = String(repeating: "Writing wraps across visual rows. ", count: 20) + "\nLast line"
         let (document, controller, ruler) = try editor(text)

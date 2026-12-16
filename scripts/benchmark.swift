@@ -324,7 +324,7 @@ func markdown(_ args: Arguments) throws {
 func largeFiles(_ args: Arguments) throws {
     let sourceRoot = path(try args.string("--source-root", root.path)), destination = path(try args.string("--output"))
     let runs = try args.int("--runs", 3)
-    let profiles = try args.selections("--profiles", default: ["offscreen"], allowed: ["offscreen", "engine", "visible"])
+    let profiles = try args.selections("--profiles", default: ["offscreen"], allowed: ["offscreen", "engine", "visible", "numbered"])
     let shapes = try args.selections("--shapes", default: ["unicode", "singleLine", "denseLines"], allowed: ["unicode", "singleLine", "denseLines"])
     guard let timeout = Double(try args.string("--timeout", "300")), timeout.isFinite, timeout > 0 else { throw Failure("--timeout must be positive and finite") }
     let sources = try fm.contentsOfDirectory(at: sourceRoot.appendingPathComponent("Sources/SkrivCore"), includingPropertiesForKeys: nil).filter { $0.pathExtension == "swift" }.sorted { $0.path < $1.path }
@@ -338,7 +338,8 @@ func largeFiles(_ args: Arguments) throws {
     for index in 0..<runs {
         for profile in profiles {
             for (shape, repetitions) in workloads where shapes.contains(shape) {
-                let command = [binary.path, shape, String(repetitions), profile] + (profile == "visible" ? ["--benchmark-launch-count", "1"] : [])
+                let opensWindow = profile == "visible" || profile == "numbered"
+                let command = [binary.path, shape, String(repetitions), profile] + (opensWindow ? ["--benchmark-launch-count", "1"] : [])
                 var report: Object
                 do { report = try readJSON(run(command, environment: ["SKRIV_BENCHMARK_DIRECTORY": work.path], timeout: timeout).output) }
                 catch is ProcessTimeout { report = ["profile": profile, "shape": shape, "repetitions": repetitions, "error": "processTimeout", "timeoutSeconds": timeout] }
@@ -586,14 +587,15 @@ Usage: swift scripts/benchmark.swift <command> [options]
   editing      --output FILE [--source-root DIR] [--native]
   markdown     --output FILE [--source-root DIR] [--runs 3]
   large-files  --output FILE [--source-root DIR] [--runs 3] [--timeout 300]
-               [--profiles offscreen engine visible] [--shapes unicode singleLine denseLines]
+               [--profiles offscreen engine visible numbered] [--shapes unicode singleLine denseLines]
                [--diagnostics]
   neovim       --output FILE [--runs 3]
   conformance  [--nvim PATH] [--large-files]
 
 Requires macOS and Swift; neovim/conformance also require Neovim.
 Launch/compare open isolated benchmark windows using current local settings.
-Other commands use temporary fixtures; only the visible profile opens windows.
+Other commands use temporary fixtures. The visible and numbered large-file profiles open windows.
+The numbered profile also measures jumps, an edit at EOF, resize and wrap toggles.
 """
 do {
     let arguments = Array(CommandLine.arguments.dropFirst())

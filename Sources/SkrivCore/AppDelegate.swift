@@ -43,7 +43,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     }
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        // The launch driver closes its last document between warm invocations
+        // and explicitly terminates after recording the final memory sample.
+        !LaunchBenchmark.isRequested
     }
 
     public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {

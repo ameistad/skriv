@@ -19,11 +19,21 @@ enum MarkdownScanner {
     static let maximumInlineLength = 16_384
 
     static func scan(_ source: NSString, range: NSRange, incoming: Fence?) -> Result {
-        guard range.length <= maximumInlineLength else {
+        var buffer: [UInt16] = []
+        return scan(source, range: range, incoming: incoming, buffer: &buffer)
+    }
+
+    fileprivate static func scan(_ source: NSString, range: NSRange, incoming: Fence?,
+                                 buffer: inout [UInt16]) -> Result {
+        guard range.length > 0, range.length <= maximumInlineLength else {
             return Result(spans: incoming == nil ? [] : [Span(range: range, kind: .code)], fence: incoming)
         }
-        let units = Array(source.substring(with: range).utf16)
-        let n = units.count
+        let n = range.length
+        if buffer.count < n {
+            buffer = Array(repeating: 0, count: min(maximumInlineLength, max(n, buffer.count * 2)))
+        }
+        source.getCharacters(&buffer, range: range)
+        let units = buffer.prefix(n)
         func space(_ c: UInt16) -> Bool { c == 32 || c == 9 }
         var first = 0
         while first < n && first < 4 && units[first] == 32 { first += 1 }
@@ -60,32 +70,49 @@ enum MarkdownScanner {
                 add(first, end + 1, .marker)
             }
         }
+        // Plain lines still keep their heading or list marker. Only inline
+        // delimiters need escape handling and matching tables.
+        var hasTicks = false, hasBrackets = false, hasEmphasis = false
+        for unit in units {
+            switch unit {
+            case 96: hasTicks = true
+            case 91: hasBrackets = true
+            case 42, 95: hasEmphasis = true
+            default: break
+            }
+        }
+        guard hasTicks || hasBrackets || hasEmphasis else { return Result(spans: spans, fence: nil) }
+
         // Build delimiter lookups once: unmatched delimiters never cause repeated suffix searches.
         var escaped = [Bool](repeating: false, count: n)
         var i = 0
         while i < n {
             if units[i] == 92 && i + 1 < n { escaped[i + 1] = true; i += 2 } else { i += 1 }
         }
-        var ticks: [(start: Int, end: Int)] = []
-        i = 0
-        while i < n {
-            if units[i] == 96 && !escaped[i] {
-                let start = i
-                repeat { i += 1 } while i < n && units[i] == 96
-                ticks.append((start, i))
-            } else { i += 1 }
-        }
         var nextTick: [Int: (start: Int, end: Int)] = [:]
-        var latest: [Int: (start: Int, end: Int)] = [:]
-        for run in ticks.reversed() {
-            nextTick[run.start] = latest[run.end - run.start]
-            latest[run.end - run.start] = run
+        if hasTicks {
+            var ticks: [(start: Int, end: Int)] = []
+            i = 0
+            while i < n {
+                if units[i] == 96 && !escaped[i] {
+                    let start = i
+                    repeat { i += 1 } while i < n && units[i] == 96
+                    ticks.append((start, i))
+                } else { i += 1 }
+            }
+            var latest: [Int: (start: Int, end: Int)] = [:]
+            for run in ticks.reversed() {
+                nextTick[run.start] = latest[run.end - run.start]
+                latest[run.end - run.start] = run
+            }
         }
-        var parentheses: [Int] = []
         var closingParenthesis: [Int: Int] = [:]
-        for index in 0..<n where !escaped[index] {
-            if units[index] == 40 { parentheses.append(index) }
-            if units[index] == 41, let opening = parentheses.popLast() { closingParenthesis[opening] = index }
+        if hasBrackets {
+            var parentheses: [Int] = []
+            for index in 0..<n where !escaped[index] {
+                if units[index] == 40 { parentheses.append(index) }
+                if units[index] == 41, let opening = parentheses.popLast() { closingParenthesis[opening] = index }
+            }
         }
         var brackets: [Int] = []
         var emphasis: [Int: Int] = [:]
@@ -179,12 +206,15 @@ struct MarkdownScanCache {
         let first = lines.partitionIndex { $0.start < position }
         var oldIndex = first
         var replacement: [Line] = []
+        // Reuse scratch space across lines, releasing it at the batch boundary.
+        var buffer: [UInt16] = []
         var scanned = 0
         repeat {
             while oldIndex < lines.count && lines[oldIndex].start < position { oldIndex += 1 }
             var end = 0, contentsEnd = 0
             source.getLineStart(nil, end: &end, contentsEnd: &contentsEnd, for: NSRange(location: position, length: 0))
-            let result = MarkdownScanner.scan(source, range: NSRange(location: position, length: contentsEnd - position), incoming: fence)
+            let result = MarkdownScanner.scan(source, range: NSRange(location: position, length: contentsEnd - position),
+                                              incoming: fence, buffer: &buffer)
             let converged = oldIndex < lines.count && lines[oldIndex].start == position
                 && position >= requiredEnd && lines[oldIndex].outgoing == result.fence
             replacement.append(Line(start: position, outgoing: result.fence))

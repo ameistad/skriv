@@ -970,3 +970,127 @@ filename changes, configuration reset/reload, and size-limit transitions. The
 release application was built successfully. Raw results live in the ignored
 `build/benchmarks/markdown.json`; the tables above preserve the results for other
 checkouts.
+
+## Visible opening and Markdown scanning — 2026-12-16
+
+Compared with revision `9b76991` on an Apple M3 Pro running macOS 26.5.
+Each large-file row uses three optimized processes per build. Opening is the
+median of the **sum** of controller construction and first display for each run,
+including a 10 ms run-loop interval. Loading and the first command (Escape) are
+separate. Peak RSS is the median process high-water mark through that command.
+These are AppKit measurements, excluding compositor presentation. Some large-file
+runs overlapped other local benchmarks or builds. Treat small timing differences
+as indicative.
+
+| Visible file | Opening before → after | Load after | First command before → after | Peak RSS before → after |
+| --- | ---: | ---: | ---: | ---: |
+| 7.5 MB Unicode | 18,860 → 109 ms | 22 ms | 12.7 → 14.8 ms | 219 → 132 MiB |
+| 75 MB Unicode | timeout → 142 ms | 213 ms | unavailable → 99.5 ms | unavailable → 345 MiB |
+| 10 MB single line | 4,140 → 1,811 ms | 2 ms | 17.4 → 20.9 ms | 520 → 496 MiB |
+| 1 million short lines | 12,492 → 88 ms | 1 ms | 10.9 → 11.8 ms | 289 → 126 MiB |
+
+The 75 MB visible baseline exceeded the 50 s whole-process deadline in all
+three runs. Every other visible run completed. Opening fell by 99.4%, 56.3%
+and 99.3% on the three comparable files. In a single diagnostic run,
+non-contiguous layout alone brought the 7.5 MB file to 132 ms and the single
+line to 3,457 ms. Applying the resolved attributes before attaching TextKit
+and setting the writing column before installing the window content avoided
+an expensive extra reflow of that paragraph. The offscreen fixture builds a
+separate editor. Its first command on 75 MB took 75 → 94 ms and its peak RSS
+remained 453 MiB. Opening improvements do not remove first-command indexing.
+
+### Follow-up interactions
+
+The new `numbered` profile enables absolute line numbers and submits a display
+after each operation. It explicitly moves the caret to EOF before inserting
+one character because `G` stays at offset zero on a single line. The following
+are single observations in milliseconds. The 75 MB baseline exceeded the
+90 s process deadline. Timings include any layout triggered by each action.
+
+| File | Open | G | EOF edit | gg | Resize | Wrap off and on |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 7.5 MB Unicode | 18,663 → 107 | 2,517 → 5.6 | 5.6 → 4.4 | 0.4 → 0.4 | 1.9 → 3.4 | 9.6 → 6.1 |
+| 75 MB Unicode, after only | 263 | 5.6 | 4.6 | 0.5 | 3.3 | 26.6 |
+| 10 MB single line | 4,184 → 1,804 | 0.6 → 0.6 | 55 → 81 | 0.7 → 0.7 | 3.4 → 1,757 | 4,416 → 2,982 |
+| 1 million short lines | 12,579 → 164 | 7,402 → 34.6 | 4.3 → 4.6 | 0.2 → 0.3 | 1.7 → 5.8 | 1.4 → 4.7 |
+
+The extremely long paragraph remains expensive. A separate geometry probe
+showed that immediately after narrowing the window, the old layout still
+reported the previous document height and had invalidated layout from offset
+zero. The new layout completed reflow during resize. This moves a substantial
+stall into resizing, even though the following wrap toggles became faster.
+
+### Markdown results
+
+The scanner reuses one bounded UTF-16 buffer per batch. Plain lines keep block
+markers and skip inline parsing. The layout manager combines temporary color
+display invalidations once per batch. In an intermediate build with the new
+scanner and non-contiguous layout, the 1 MB notes fixture took 207 ms of
+initial coloring work. Combining invalidations brought this down to 82 ms.
+
+Three runs with coloring enabled, in milliseconds. Scanner and initial timings
+are medians. Recoloring and full-cycle columns give the largest of the three
+pooled p95 values for replacement, insertion and deletion (300 samples each).
+The full cycle includes native editing, coloring and viewport layout.
+
+| Fixture | Scanner before → after | Initial work | Queued completion | Recoloring p95 | Full cycle p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 10 KB notes | 0.37 → 0.29 | 1.13 → 0.41 | 21.2 → 16.6 | 0.022 → 0.012 | 0.23 → 0.27 |
+| 100 KB notes | 3.39 → 1.65 | 7.61 → 3.70 | 28.7 → 22.1 | 0.032 → 0.021 | 0.67 → 2.02 |
+| 1 MB notes | 34.66 → 14.48 | 106.40 → 82.00 | 153.2 → 99.8 | 0.156 → 0.043 | 1.57 → 1.95 |
+| 100 KB dense | 6.27 → 4.89 | 14.22 → 9.77 | 37.1 → 29.1 | 0.035 → 0.018 | 0.75 → 0.40 |
+| 100 KB single line | 0.20 → 0.21 | 0.19 → 0.19 | 34.7 → 20.9 | 0.397 → 0.225 | 16.97 → 17.83 |
+| 500,000 short lines | 229.35 → 66.09 | 237.77 → 59.49 | 309.3 → 84.9 | 1.192 → 0.343 | 1.87 → 2.28 |
+
+Full native edit latency increased for several fixtures despite cheaper
+recoloring. On 100 KB notes with coloring disabled, the corresponding p95
+was 1.46 → 1.98 ms. The 1 MB notes fixture's longest batch increased from
+21.5 to 31.7 ms. Its post-highlighting RSS fell from 94.5 to 82.1 MiB and
+the short-line fixture fell from 172.8 to 88.0 MiB. The 1.5 MB fixture still
+skips highlighting. The single-line fixture exceeds the inline cutoff.
+
+### Launch checks and reproduction
+
+The original release bundle quit when the driver closed its last window,
+leaving no warm samples. Both launch builds now use the same benchmark-only
+exception in `AppDelegate`. Normal launches still quit on last-window close.
+The large-file and Markdown fixtures instantiate their own controllers and
+do not run the application delegate.
+
+Five paired launches measured median fresh-process full readiness at 247.0 →
+237.9 ms. The paired median change was −7.8 ms with a wide 95% bootstrap
+interval of −47.5 to +81.2 ms. This sample cannot establish a cold launch
+speedup. Across 100 warm opens per build, full readiness was 23.2 → 22.9 ms
+at the median and 37.0 → 35.5 ms at p95. Warm input readiness was 13.9 →
+14.5 ms at the median and 23.4 → 24.0 ms at p95.
+
+Validation covered 151 Swift tests, 8 CLI tests, 2,730 Neovim comparisons,
+50,000 generated comparisons of scanner spans and outgoing fences against
+the previous scanner, and strict verification of the ad hoc release signature.
+Raw reports are local to `build/benchmarks/open-9b76991/`.
+
+Run from the repository root with a fresh output directory. The comparison
+uses a copy of the baseline source with just the benchmark lifecycle change.
+
+```sh
+b=build/benchmarks/open-reproduction
+mkdir -p "$b/before"
+git archive 9b76991 | tar xf - -C "$b/before"
+for version in before after; do
+    src=.
+    if [ "$version" = before ]; then src="$b/before"; fi
+    swift scripts/benchmark.swift large-files --source-root "$src" \
+        --profiles visible offscreen --runs 3 --timeout 50 --output "$b/open-$version.json"
+    swift scripts/benchmark.swift large-files --source-root "$src" \
+        --profiles numbered --runs 1 --timeout 90 --output "$b/numbered-$version.json"
+    swift scripts/benchmark.swift markdown --source-root "$src" \
+        --runs 3 --output "$b/markdown-$version.json"
+done
+mkdir -p "$b/launch-before"
+git archive 9b76991 | tar xf - -C "$b/launch-before"
+cp Sources/SkrivCore/AppDelegate.swift "$b/launch-before/Sources/SkrivCore/"
+(cd "$b/launch-before" && ./scripts/build-app.sh release)
+./scripts/build-app.sh release
+swift scripts/benchmark.swift compare --before "$b/launch-before/build/Skriv.app" \
+    --after build/Skriv.app --pairs 5 --warm 20 --require-readiness --output "$b"
+```

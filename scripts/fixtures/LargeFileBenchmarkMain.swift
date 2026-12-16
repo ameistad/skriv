@@ -34,10 +34,11 @@ func hash(_ url: URL) throws -> String {
 }
 
 // Each workload/profile runs in a fresh process. No user files/configuration,
-// clipboard changes or native Find animations. Only the visible profile opens a window.
+// clipboard changes or native Find animations.
 _ = NSApplication.shared
 let profile = CommandLine.arguments.count > 3 ? CommandLine.arguments[3] : "offscreen"
-NSApp.setActivationPolicy(profile == "visible" ? .accessory : .prohibited)
+let opensWindow = profile == "visible" || profile == "numbered"
+NSApp.setActivationPolicy(opensWindow ? .accessory : .prohibited)
 let shape = CommandLine.arguments[1]
 let repetitions = Int(CommandLine.arguments[2])!
 let unit = shape == "unicode" ? "En norsk notatlinje: blåbær, øl, ål, ærlig arbeid og 👩🏽‍💻.\n"
@@ -94,10 +95,12 @@ if profile == "engine" {
     try FileManager.default.removeItem(at: directory)
     exit(0)
 }
-if profile == "visible" {
+if opensWindow {
+    var settings = EditorSettings()
+    settings.number = profile == "numbered"
     var controller: DocumentWindowController!
     times["visibleHierarchyMilliseconds"] = measure {
-        controller = DocumentWindowController(document: document, settings: EditorSettings())
+        controller = DocumentWindowController(document: document, settings: settings)
         document.addWindowController(controller)
     }
     times["visibleFirstDisplayMilliseconds"] = measure {
@@ -112,6 +115,46 @@ if profile == "visible" {
     }
     precondition(controller.textView.selectedRange().location == 0)
     samples["motionIndex"] = memory()
+    // Keep the opening-only profile independent of slow or timed-out interactions.
+    if settings.number {
+        let view = controller.textView
+        let window = controller.window!
+        let end = storage.length
+        times["lastLineJumpMilliseconds"] = measure {
+            view.handleVimKey("G")
+            window.displayIfNeeded()
+        }
+        precondition(view.selectedRange().location == (shape == "singleLine" ? 0 : end))
+        times["endEditMilliseconds"] = measure {
+            // G stays at the start of a single line. Move the insertion point
+            // explicitly so the following gg really returns from EOF.
+            view.setSelectedRange(NSRange(location: end, length: 0))
+            view.insertText("x", replacementRange: view.selectedRange())
+            view.scrollRangeToVisible(view.selectedRange())
+            window.displayIfNeeded()
+        }
+        precondition(storage.length == end + 1 && storage.mutableString.character(at: end) == 120)
+        precondition(view.selectedRange().location == end + 1)
+        times["firstLineJumpMilliseconds"] = measure {
+            view.handleVimKey("g")
+            view.handleVimKey("g")
+            window.displayIfNeeded()
+        }
+        precondition(view.selectedRange().location == 0)
+        times["resizeMilliseconds"] = measure {
+            window.setContentSize(NSSize(width: 520, height: 480))
+            window.displayIfNeeded()
+        }
+        times["wrapTogglePairMilliseconds"] = measure {
+            for _ in 0..<2 {
+                controller.toggleWrapLines(nil)
+                window.displayIfNeeded()
+            }
+        }
+        precondition(view.wrapsToWritingColumn)
+        samples["afterInteractions"] = memory()
+        document.updateChangeCount(.changeCleared)
+    }
     let report: [String: Any] = ["profile": profile, "shape": shape, "repetitions": repetitions,
         "utf8Bytes": unit.utf8.count * repetitions, "sha256": inputHash,
         "timings": times, "memory": samples]

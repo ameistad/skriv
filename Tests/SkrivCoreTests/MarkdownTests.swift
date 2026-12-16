@@ -21,6 +21,29 @@ struct MarkdownScannerTests {
         #expect(scan("👩🏽‍💻 æøå **bold**").first?.range == NSRange(location: 12, length: 8))
     }
 
+    @Test func reusedBufferRespectsShorterLinesAndAbsoluteUTF16Ranges() {
+        let lines: [(String, [MarkdownScanner.Kind])] = [
+            ("# **bold** [nested](a(b)) `code`", [.heading, .emphasis, .link, .code]),
+            ("", []), ("👩🏽‍💻", []), ("# heading", [.heading]), ("  > quote", [.marker]),
+            ("- item", [.marker]), ("3) item", [.marker]), ("* item", [.marker]),
+            ("\\*literal\\*", []), ("_a_", [.emphasis]), ("[x](y)", [.link]), ("`x`", [.code]),
+            ("~~~", [.code]), ("", [.code]), ("plain", [.code]), ("~~~", [.code]), ("end", [])
+        ]
+        let text = lines.map(\.0).joined(separator: "\r\n") as NSString
+        var cache = MarkdownScanCache()
+        var index = 0
+        cache.process(text, budgetNanoseconds: .max) { range, spans in
+            let (line, kinds) = lines[index]
+            #expect(spans.map(\.kind) == kinds)
+            for span in spans {
+                #expect(span.range.location >= range.location)
+                #expect(NSMaxRange(span.range) <= range.location + line.utf16.count)
+            }
+            index += 1
+        }
+        #expect(index == lines.count)
+    }
+
     @Test func fenceCharacterLengthIndentationAndTrailingContent() {
         func line(_ text: String, _ fence: MarkdownScanner.Fence?) -> MarkdownScanner.Result {
             MarkdownScanner.scan(text as NSString, range: NSRange(location: 0, length: text.utf16.count), incoming: fence)
@@ -242,6 +265,40 @@ struct MarkdownHighlighterTests {
         drain(highlighter)
         #expect(highlighter.isActive)
         #expect(layout.temporaryAttribute(.foregroundColor, atCharacterIndex: 0, effectiveRange: nil) != nil)
+    }
+
+    @Test func distantColorsSurviveFindScrollingAndClearOnEdit() throws {
+        let document = SkrivDocument()
+        defer { document.updateChangeCount(.changeCleared); document.close() }
+        document.fileURL = URL(fileURLWithPath: "/tmp/distant.md")
+        let prefix = String(repeating: "ordinary prose\n", count: 10_000)
+        let start = prefix.utf16.count
+        document.textStorage.mutableString.setString(prefix + "# Heading\n")
+        document.makeWindowControllers()
+        let controller = try #require(document.windowControllers.first as? DocumentWindowController)
+        let view = controller.textView
+        let layout = try #require(view.layoutManager)
+        let container = try #require(view.textContainer)
+        let highlighter = try #require(controller.markdownHighlighter)
+        let match = NSRange(location: start + 2, length: 7)
+        layout.addTemporaryAttribute(.backgroundColor, value: NSColor.yellow, forCharacterRange: match)
+        drain(highlighter)
+        let item = NSMenuItem()
+        item.tag = NSTextFinder.Action.showFindInterface.rawValue
+        view.performTextFinderAction(item)
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+        view.setSelectedRange(match)
+        view.scrollRangeToVisible(match)
+        let glyphs = layout.glyphRange(forCharacterRange: match, actualCharacterRange: nil)
+        let rect = layout.boundingRect(forGlyphRange: glyphs, in: container)
+        let origin = view.textContainerOrigin
+        #expect(view.visibleRect.intersects(rect.offsetBy(dx: origin.x, dy: origin.y)))
+        #expect(layout.temporaryAttribute(.foregroundColor, atCharacterIndex: match.location, effectiveRange: nil) != nil)
+        #expect(layout.temporaryAttribute(.backgroundColor, atCharacterIndex: match.location, effectiveRange: nil) != nil)
+        #expect(!document.isDocumentEdited)
+        view.insertText("x", replacementRange: NSRange(location: start, length: 1))
+        drain(highlighter)
+        #expect(layout.temporaryAttribute(.foregroundColor, atCharacterIndex: match.location, effectiveRange: nil) == nil)
     }
 
     @Test func markedTextIsPreservedWhileColorsUpdate() throws {

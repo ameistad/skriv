@@ -119,6 +119,61 @@ struct SettingsPresentationTests {
         #expect(generic.pointSize == 14)
     }
 
+    @Test func presentationMatchesStorageAndFirstInsertionOnOpenAndReload() throws {
+        for original in ["", "Æble\n👩🏽‍💻 end", "Æble\n👩🏽‍💻"] {
+            let document = SkrivDocument()
+            defer { document.close() }
+            let storage = document.textStorage
+            storage.mutableString.setString(original)
+            var settings = EditorSettings()
+            settings.fontSize = 21
+            settings.foreground = 0xCCBB99
+            settings.tabWidth = 3
+            let controller = DocumentWindowController(document: document, settings: settings)
+            document.addWindowController(controller)
+            let view = controller.textView
+            let undo = try #require(document.undoManager)
+            undo.groupsByEvent = false
+            #expect(view.textStorage === storage)
+            #expect(view.layoutManager?.allowsNonContiguousLayout == true)
+            for reload in [false, true] {
+                if reload {
+                    settings.fontSize = 14
+                    settings.foreground = 0xABCDEF
+                    settings.wordWrap = false
+                    settings.tabWidth = 6
+                    controller.applySettings(settings)
+                }
+                let font = try #require(EditorFont.resolve(settings.fontFamily, size: settings.fontSize))
+                let color = EditorTheme.color(try #require(settings.foreground))
+                let style = try #require(view.defaultParagraphStyle)
+                #expect(style.lineBreakMode == (settings.wordWrap ? .byWordWrapping : .byCharWrapping))
+                #expect(style.defaultTabInterval == CGFloat(settings.tabWidth) * (" " as NSString).size(withAttributes: [.font: font]).width)
+                func check(_ attributes: [NSAttributedString.Key: Any]) {
+                    #expect(attributes[.font] as? NSFont == font)
+                    #expect(attributes[.foregroundColor] as? NSColor == color)
+                    #expect(attributes[.paragraphStyle] as? NSParagraphStyle == style)
+                }
+                check(view.typingAttributes)
+                if storage.length > 0 {
+                    check(storage.attributes(at: 0, effectiveRange: nil))
+                    // AppKit may substitute an emoji font for the final run.
+                    if original.hasSuffix("end") { check(storage.attributes(at: storage.length - 1, effectiveRange: nil)) }
+                }
+                #expect(!document.isDocumentEdited)
+                #expect(!undo.canUndo)
+                view.setSelectedRange(NSRange(location: storage.length, length: 0))
+                undo.beginUndoGrouping()
+                view.insertText("x", replacementRange: view.selectedRange())
+                view.breakUndoCoalescing()
+                undo.endUndoGrouping()
+                check(storage.attributes(at: storage.length - 1, effectiveRange: nil))
+                undo.undo()
+                #expect(storage.string == original)
+            }
+        }
+    }
+
     @Test func wrapLinebreakTabSpacingAndFontFallbackCanBeRefreshed() throws {
         let (document, controller) = try editor()
         defer { document.close() }
@@ -240,35 +295,6 @@ struct SettingsPresentationTests {
         #expect(container.containerSize.width < 800)
         #expect(!document.isDocumentEdited)
     }
-    @Test func configurationDocumentReusesUnsavedBufferAndSavesOriginalPath() async throws {
-        _ = NSApplication.shared
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appendingPathComponent("config.skriv")
-        let configuration = ConfigurationController(url: url)
-        try configuration.createIfMissing()
-        let documents = TestApplication.documents
-        try documents.openConfiguration(at: url)
-        let document = try #require(documents.document(for: url) as? SkrivDocument)
-        defer { document.close() }
-        #expect(document.fileURL == url)
-        #expect(document.fileType == SkrivDocument.configurationTypeName)
-        #expect(document.fileNameExtension(forType: SkrivDocument.configurationTypeName,
-                                           saveOperation: .saveOperation) == "skriv")
-        #expect(document.textStorage.string == SkrivConfiguration.template)
-        document.textStorage.mutableString.setString("font-size = 22\n")
-        try documents.openConfiguration(at: url)
-        #expect(documents.documents.filter { $0.fileURL == url }.count == 1)
-        #expect(document.textStorage.string == "font-size = 22\n")
-        document.updateChangeCount(.changeDone)
-        try await document.save(to: url, ofType: SkrivDocument.configurationTypeName, for: .saveOperation)
-        #expect(document.fileURL == url)
-        #expect(!document.isDocumentEdited)
-        try configuration.reload()
-        #expect(configuration.current.editor.fontSize == 22)
-        #expect(!FileManager.default.fileExists(atPath: url.deletingPathExtension().appendingPathExtension("txt").path))
-    }
-
     @Test func parsedConfigurationUpdatesEveryOpenDocumentWithoutEditing() throws {
         let documents = TestApplication.documents
         let previousSettings = documents.currentSettings

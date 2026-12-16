@@ -1,5 +1,33 @@
 import AppKit
 
+/// TextKit invalidates the display for every temporary color change. In
+/// non-contiguous layout each one can walk layout information again. A scan
+/// batch covers consecutive lines, so repaint their union once on return.
+final class EditorLayoutManager: NSLayoutManager {
+    private var coloring = false
+    private var pendingDisplay: NSRange?
+
+    fileprivate func beginColoring() {
+        coloring = true
+    }
+
+    fileprivate func endColoring() {
+        coloring = false
+        if let range = pendingDisplay {
+            pendingDisplay = nil
+            super.invalidateDisplay(forCharacterRange: range)
+        }
+    }
+
+    override func invalidateDisplay(forCharacterRange range: NSRange) {
+        guard coloring else {
+            super.invalidateDisplay(forCharacterRange: range)
+            return
+        }
+        pendingDisplay = pendingDisplay.map { NSUnionRange($0, range) } ?? range
+    }
+}
+
 /// Presentation-only overlay. The document owns the characters; this cache is disposable.
 @MainActor
 final class MarkdownHighlighter: NSObject {
@@ -99,6 +127,9 @@ final class MarkdownHighlighter: NSObject {
         let began = DispatchTime.now().uptimeNanoseconds
         defer { batchMilliseconds.append(Double(DispatchTime.now().uptimeNanoseconds - began) / 1_000_000) }
         #endif
+        let editorLayout = layout as? EditorLayoutManager
+        editorLayout?.beginColoring()
+        defer { editorLayout?.endColoring() }
         cache.process(storage.mutableString, budgetNanoseconds: budgetNanoseconds) { range, spans in
             if range.length > 0 { layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: range) }
             for span in spans {

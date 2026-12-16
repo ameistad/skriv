@@ -75,8 +75,7 @@ struct NativeEditorTests {
         let (document, controller) = try editor()
         defer { document.close() }
         let view = controller.textView
-        view.wrapsToWritingColumn = true
-        view.writingWidth = 20
+        view.setWritingLayout(width: 20, wraps: true)
         // Every row starts with the same words, so one column has one horizontal position.
         let paragraph = Array(repeating: "word", count: 40).joined(separator: " ")
         let tail = "\nab\nword word end"

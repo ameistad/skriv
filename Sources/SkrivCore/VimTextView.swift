@@ -14,12 +14,8 @@ final class VimTextView: NSTextView, NSLayoutManagerDelegate {
     var expandTab = false
     var tabWidth = 8
     var shiftWidth = 8
-    var writingWidth = 72 {
-        didSet { updateWritingLayout() }
-    }
-    var wrapsToWritingColumn = false {
-        didSet { updateWritingLayout() }
-    }
+    private(set) var writingWidth = 72
+    private(set) var wrapsToWritingColumn = false
     private var updatingWritingLayout = false
     /// Horizontal position kept across consecutive `gj`/`gk`, valid only at `caret`.
     private var displayColumn: (caret: Int, x: CGFloat)?
@@ -71,6 +67,19 @@ final class VimTextView: NSTextView, NSLayoutManagerDelegate {
     /// Native selections use their start; Vim Visual selections retain a moving endpoint.
     var activeLineOffset: Int { engine.activeVisualCaret ?? selectedRange().location }
 
+    func setWritingLayout(width: Int, wraps: Bool) {
+        writingWidth = width
+        wrapsToWritingColumn = wraps
+        if wraps, let scroll = enclosingScrollView {
+            // The clip view can extend underneath the line number ruler.
+            let insets = scroll.contentView.contentInsets
+            let available = max(0, scroll.contentSize.width - insets.left - insets.right)
+            setFrameSize(NSSize(width: available, height: frame.height))
+        } else {
+            updateWritingLayout()
+        }
+    }
+
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         updateWritingLayout()
@@ -78,7 +87,7 @@ final class VimTextView: NSTextView, NSLayoutManagerDelegate {
 
     /// Keep the native editor and scrollbar full-width with a left-aligned text column.
     /// Font-relative width preserves a readable measure when the configured font changes.
-    func updateWritingLayout() {
+    private func updateWritingLayout() {
         guard !updatingWritingLayout, let container = textContainer else { return }
         updatingWritingLayout = true
         defer { updatingWritingLayout = false }
@@ -187,7 +196,7 @@ final class VimTextView: NSTextView, NSLayoutManagerDelegate {
         case .edit(let range, let replacement, let caret):
             breakUndoCoalescing()
             insertText(replacement, replacementRange: range)
-            setSelectedRange(NSRange(location: min(caret, (string as NSString).length), length: 0))
+            setSelectedRange(NSRange(location: min(caret, storage.length), length: 0))
             breakUndoCoalescing()
         case .undo:
             breakUndoCoalescing()
@@ -328,11 +337,10 @@ final class VimTextView: NSTextView, NSLayoutManagerDelegate {
     }
 
     override func insertTab(_ sender: Any?) {
-        guard expandTab, !hasMarkedText() else {
+        guard expandTab, !hasMarkedText(), let text = textStorage?.mutableString else {
             super.insertTab(sender)
             return
         }
-        let text = string as NSString
         let location = min(selectedRange().location, text.length)
         let line = text.lineRange(for: NSRange(location: location, length: 0))
         let prefix = text.substring(with: NSRange(location: line.location, length: location - line.location))
@@ -368,8 +376,7 @@ final class VimTextView: NSTextView, NSLayoutManagerDelegate {
     }
 
     private func shiftIndent(right: Bool) {
-        guard !hasMarkedText() else { return }
-        let text = string as NSString
+        guard !hasMarkedText(), let text = textStorage?.mutableString else { return }
         let selection = selectedRange()
         let covered = NSRange(location: selection.location, length: max(0, selection.length - (selection.length > 0 ? 1 : 0)))
         let range = text.lineRange(for: covered)
@@ -400,13 +407,14 @@ final class VimTextView: NSTextView, NSLayoutManagerDelegate {
         if selection.length > 0 {
             setSelectedRange(NSRange(location: range.location, length: result.utf16.count))
         } else {
-            setSelectedRange(NSRange(location: max(range.location, min((string as NSString).length, selection.location + firstDelta)), length: 0))
+            let caret = max(range.location, min(text.length, selection.location + firstDelta))
+            setSelectedRange(NSRange(location: caret, length: 0))
         }
         breakUndoCoalescing()
     }
 
     private func normalizeNormalCaret() {
-        let text = string as NSString
+        guard let text = textStorage?.mutableString else { return }
         var caret = min(selectedRange().location, text.length)
         if caret == text.length, caret > 0 {
             let previous = text.rangeOfComposedCharacterSequence(at: caret - 1)

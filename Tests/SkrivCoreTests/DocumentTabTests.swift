@@ -372,6 +372,36 @@ struct DocumentTabTests {
         #expect(windows.first?.tabGroup?.windows == windows)
     }
 
+    // Opening a configuration can replace the shared launch placeholder.
+    // Serialize this with the other document-opening tests.
+    @Test func configurationDocumentReusesUnsavedBufferAndSavesOriginalPath() async throws {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("config.skriv")
+        let configuration = ConfigurationController(url: url)
+        try configuration.createIfMissing()
+        try documents.openConfiguration(at: url)
+        let document = try #require(documents.document(for: url) as? SkrivDocument)
+        defer { document.close() }
+        #expect(document.fileURL == url)
+        #expect(document.fileType == SkrivDocument.configurationTypeName)
+        #expect(document.fileNameExtension(forType: SkrivDocument.configurationTypeName,
+                                           saveOperation: .saveOperation) == "skriv")
+        #expect(document.textStorage.string == SkrivConfiguration.template)
+        document.textStorage.mutableString.setString("font-size = 22\n")
+        try documents.openConfiguration(at: url)
+        #expect(documents.documents.filter { $0.fileURL == url }.count == 1)
+        #expect(document.textStorage.string == "font-size = 22\n")
+        document.updateChangeCount(.changeDone)
+        try await document.save(to: url, ofType: SkrivDocument.configurationTypeName, for: .saveOperation)
+        #expect(document.fileURL == url)
+        #expect(!document.isDocumentEdited)
+        try configuration.reload()
+        #expect(configuration.current.editor.fontSize == 22)
+        #expect(!FileManager.default.fileExists(atPath: url.deletingPathExtension().appendingPathExtension("txt").path))
+    }
+
     @Test func configurationUsesTabsAndReusesTheOriginalTab() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".skriv")
         try "font-size = 18".write(to: url, atomically: true, encoding: .utf8)
